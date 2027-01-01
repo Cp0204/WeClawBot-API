@@ -27,6 +27,8 @@ import (
 
 const DefaultBaseURL = "https://ilinkai.weixin.qq.com"
 
+var apiBaseURL = DefaultBaseURL
+
 type UserConfig struct {
 	BotToken      string `json:"bot_token"`
 	BotID         string `json:"bot_id"`
@@ -189,6 +191,10 @@ func startAPIServer(port int) {
 			}
 
 		case "typing":
+			if user.IlinkUserID == "" || user.ContextToken == "" {
+				sendJSON(w, http.StatusBadRequest, map[string]interface{}{"code": 400, "error": "Context not ready"})
+				return
+			}
 			statusStr := getReqParam(r, "status", jsonBody)
 			status, _ := strconv.Atoi(statusStr)
 			if status == 0 {
@@ -218,7 +224,7 @@ func getBotConfig(user *UserConfig) (string, error) {
 		},
 	}
 	b, _ := json.Marshal(reqData)
-	req, _ := http.NewRequest("POST", DefaultBaseURL+"/ilink/bot/getconfig", bytes.NewReader(b))
+	req, _ := http.NewRequest("POST", apiBaseURL+"/ilink/bot/getconfig", bytes.NewReader(b))
 	commonHeaders(req, true, user.BotToken)
 
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -228,13 +234,24 @@ func getBotConfig(user *UserConfig) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("getconfig http %d", resp.StatusCode)
+	}
+
 	var res struct {
 		Ret          int    `json:"ret"`
+		Errcode      int    `json:"errcode"`
+		Errmsg       string `json:"errmsg"`
 		TypingTicket string `json:"typing_ticket"`
 	}
-	json.NewDecoder(resp.Body).Decode(&res)
-	if res.Ret != 0 {
-		return "", fmt.Errorf("getconfig ret %d", res.Ret)
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return "", fmt.Errorf("getconfig decode failed: %w", err)
+	}
+	if res.Ret != 0 || res.Errcode != 0 {
+		return "", fmt.Errorf("getconfig failed: ret=%d errcode=%d errmsg=%s", res.Ret, res.Errcode, res.Errmsg)
+	}
+	if res.TypingTicket == "" {
+		return "", fmt.Errorf("getconfig returned empty typing_ticket (session may be expired)")
 	}
 	return res.TypingTicket, nil
 }
@@ -254,7 +271,7 @@ func sendTypingWeixin(user *UserConfig, status int) error {
 		},
 	}
 	b, _ := json.Marshal(reqData)
-	req, _ := http.NewRequest("POST", DefaultBaseURL+"/ilink/bot/sendtyping", bytes.NewReader(b))
+	req, _ := http.NewRequest("POST", apiBaseURL+"/ilink/bot/sendtyping", bytes.NewReader(b))
 	commonHeaders(req, true, user.BotToken)
 
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -264,12 +281,20 @@ func sendTypingWeixin(user *UserConfig, status int) error {
 	}
 	defer resp.Body.Close()
 
-	var res struct {
-		Ret int `json:"ret"`
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("sendtyping http %d", resp.StatusCode)
 	}
-	json.NewDecoder(resp.Body).Decode(&res)
-	if res.Ret != 0 {
-		return fmt.Errorf("sendtyping ret %d", res.Ret)
+
+	var res struct {
+		Ret     int    `json:"ret"`
+		Errcode int    `json:"errcode"`
+		Errmsg  string `json:"errmsg"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return fmt.Errorf("sendtyping decode failed: %w", err)
+	}
+	if res.Ret != 0 || res.Errcode != 0 {
+		return fmt.Errorf("sendtyping failed: ret=%d errcode=%d errmsg=%s", res.Ret, res.Errcode, res.Errmsg)
 	}
 	return nil
 }
